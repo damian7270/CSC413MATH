@@ -1,5 +1,8 @@
 import json
 from collections import Counter, defaultdict
+import random
+import torch
+import argparse
 
 MAX_LEN = 512
 val_proportion = 0.1
@@ -66,24 +69,187 @@ def remove_duplicates(examples):
             "problem": problem,
             "context": list(context),
             "step": step,
-            "rating": counts[0][0] + 1  # add 1 because ratings need to start from 0 instead of -1 for classification 
+            "rating": counts[0][0] + 1  # add 1 because ratings need to start from 0 instead of -1 for classification bert
         })
     print(f"got rid of {number_diff_rating} duplicates with different ratings and {len(examples) - len(output)} duplicates with same rating")
     return output
 
 
+problem_ids = {}
+
+def add_problem_id(problem):
+    if problem not in problem_ids:
+        problem_ids[problem] = len(problem_ids)
+    return problem_ids[problem]
+
+def clean_file(path):
+    solutions = load_jsonl(path)
+    examples = []
+    for solution in solutions:
+        examples.extend(solution_to_example(solution))
+    examples = remove_duplicates(examples)
+    for example in examples:
+        example["problem_id"] = add_problem_id(example["problem"])
+    return examples
+
+def split_by_problem(examples, proportion=val_proportion, seed=67):
+    problem_ids = list(set(example["problem_id"] for example in examples))
+    random.seed(seed)
+    random.shuffle(problem_ids)
+    val_problem_ids = set(problem_ids[:int(len(problem_ids) * proportion)])
+    train_set, val_set = [], []
+    for example in examples:
+        if example["problem_id"] in val_problem_ids:
+            val_set.append(example)
+        else:
+            train_set.append(example)
+    return train_set, val_set
+
+
+def tokenize_example(examples, tokenizer):
+
+    cache = {}
+
+    def ids(text):
+        if text not in cache:
+            cache[text] = tokenizer.encode(text, add_special_tokens=False)
+        return cache[text]
+
+    cls_id = tokenizer.cls_token_id
+    sep_id = tokenizer.sep_token_id
+
+    all_ids = []
+    all_tt = []
+    labels = []
+
+    number_truncate = 0
+
+    for example in examples:
+        problem_ids = ids(example["problem"])
+        current = ids(example["step"])
+        prev = [ids(s) for s in example["context"]]
+
+        max_len = MAX_LEN - 4
+
+        if len(problem_ids) + len(current) > max_len:
+            number_truncate += 1
+            keep_current = min(len(current), max_len // 2)
+            problem_ids = problem_ids[:max_len - keep_current]
+            current = current[:keep_current]
+        used_len = len(problem_ids) + len(current)
+
+        kept, truncated = [], False
+
+        for p in reversed(prev):
+            if used_len + len(p) <= max_len:
+                kept.append(p)
+                used_len += len(p)
+            else:
+                truncated = True
+                break
+        kept.reverse()
+        if truncated:
+            number_truncate += 1
+
+
+        cntx = [t for p in kept for t in p]
+
+        sequence = [cls_id] + problem_ids + [sep_id] + cntx + [sep_id] + current + [sep_id]
+
+        tt = [0] * (len(problem_ids) + 2) + [1] * (len(cntx) + len(current) + 2)
+
+        all_ids.append(sequence)
+        all_tt.append(tt)
+        labels.append(example["rating"])
+
+    print(f"tokenized {len(examples)} examples, truncated {number_truncate} examples")
+
+    #padding
+    n = len(all_ids)
+    lengths = max(len(ids) for ids in all_ids)
+    inp_ids = torch.zeros(n, lengths, dtype=torch.long)
+    token_type_ids = torch.zeros(n, lengths, dtype=torch.long)
+    attention_mask = torch.zeros(n, lengths, dtype=torch.long)
+
+    for i, (id, tt) in enumerate(zip(all_ids, all_tt)):
+        inp_ids[i, :len(id)] = torch.tensor(id)
+        token_type_ids[i, :len(tt)] = torch.tensor(tt)
+        attention_mask[i, :len(id)] = 1
+
+    return {
+        
+        "input_ids": inp_ids,
+        "token_type_ids": token_type_ids,
+        "attention_mask": attention_mask,
+        "labels": torch.tensor(labels)
+    }
+
+def write_jsonl(examples, path):
+    with open(path, "w", encoding="utf-8") as f:
+        for example in examples:
+            f.write(json.dumps(example) + "\n")
+
+def count_ratings(examples):
+    counts = Counter(example["rating"] for example in examples)
+    print("ratings counts:", counts)
+    return counts
+
+def calc_class_weights(counts):
+    tot = sum(counts.values())
+    return {label: tot / (count * len(counts)) for label, count in counts.items()}
+
 
 
 def main():
-    solutions = load_jsonl("phase1_test.jsonl")
-    examples = []
-    print(len(solutions), "solutions")
-    for solution in solutions:
-        examples.extend(solution_to_example(solution))
-    print(len(examples), "examples")
-    examples = remove_duplicates(examples)
-    print(len(examples), " examples after remvoving dupes")
-    print(examples[0])
+    """ to run do: python data_cleaning.py --train_input <path_to_train_input> --test_input <path_to_test_input> --output_train <path_to_output_train> --output_val <path_to_output_val> --output_test <path_to_output_test> --tokenize (if you want to tokenize the data)"""
+    # WARNING: tokenizing the data requires a lot of memory and might crash if you dont have enough RAM (10GB+).
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--train_input", type=str, required=True) # the path of the input train file is
+    parser.add_argument("--test_input", type=str, required=True) # the path of the input test file is
+    parser.add_argument("--output_train", type=str, required=True) # name of the output train file
+    parser.add_argument("--output_val", type=str, required=True) # name of the output validation file
+    parser.add_argument("--output_test", type=str, required=True) # name of the output test file
+    parser.add_argument("--output_weights", type=str, default="class_weights.json") # name of the output file for class weights
+    parser.add_argument("--tokenize", action="store_true") # whether to tokenize the data or not
+    args = parser.parse_args()
+
+    
+    train_val_set = clean_file(args.train_input)
+    test_set = clean_file(args.test_input)
+
+    
+    train_set, val_set = split_by_problem(train_val_set)
+
+    def pids(examples):
+        return {e["problem_id"] for e in examples}
+    assert not (pids(train_set) & pids(val_set)), "same problem in train/val"
+    assert not (pids(train_set) & pids(test_set)), "same problem in train/test"
+    assert not (pids(val_set) & pids(test_set)), "same problem in val/test"
+
+
+    print("train:", len(train_set), "val:", len(val_set), "test:", len(test_set))
+    print("val ratings:", count_ratings(val_set))
+    print("test ratings:", count_ratings(test_set))
+
+
+    counts = count_ratings(train_set)
+    weights = calc_class_weights(counts)
+    with open(args.output_weights, "w") as f:
+        json.dump([weights[0], weights[1], weights[2]], f)   # negative, neutral, positive
+    print("class weights (negative, neutral, positive):", [weights[0], weights[1], weights[2]])
+
+
+    write_jsonl(train_set, args.output_train)
+    write_jsonl(val_set, args.output_val)
+    write_jsonl(test_set, args.output_test)
+
+    if args.tokenize:
+        from transformers import AutoTokenizer
+        tokenizer = AutoTokenizer.from_pretrained("bert-base-cased")
+        for name, split in [("train", train_set), ("val", val_set), ("test", test_set)]:
+            tokenized = tokenize_example(split, tokenizer)
+            torch.save(tokenized, f"{name}_tokenized.pt")
+
 
 
 
