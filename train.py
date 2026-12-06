@@ -4,7 +4,7 @@ import random
 import argparse
 import torch
 import torch.nn as nn
-from torch.utils.data import TensorDataset, DataLoader
+from torch.utils.data import TensorDataset, DataLoader, Subset
 from transformers import get_linear_schedule_with_warmup
 from model import StepClassifier, NUM_CLASSES
 
@@ -24,7 +24,7 @@ def load_split(path):
 
 def to_device(batch, device):
     input_ids, token_type_ids, attention_mask, labels = batch
-    # data_cleaning pads every example to the longest one in the split, so cut down to the longest one in this batch
+    # data_cleaning pads every example to the longest one in the split, so we cut down to the longest one in this batch
     length = int(attention_mask.sum(dim=1).max())
     return (
         input_ids[:, :length].to(device),
@@ -59,7 +59,7 @@ def evaluate(model, loader, loss_fn, device):
     return total_loss / len(loader), accuracy, macro_f1(confusion), confusion
 
 
-def train_epoch(model, loader, loss_fn, optimizer, scheduler, device, log_every):
+def train_epoch(model, loader, loss_fn, optimizer, scheduler, device, log_every, eval_every, history, global_step, validate):
     model.train()
     running_loss = 0.0
     for step, batch in enumerate(loader, 1):
@@ -73,14 +73,22 @@ def train_epoch(model, loader, loss_fn, optimizer, scheduler, device, log_every)
         optimizer.step()
         scheduler.step()
 
+        global_step += 1
         running_loss += loss.item()
         if step % log_every == 0:
             print(f"step {step}/{len(loader)} loss {running_loss / log_every:.4f}")
+            history["train"].append({"step": global_step, "epoch": global_step / len(loader), "loss": running_loss / log_every})
             running_loss = 0.0
+
+        # validate in the middle of the epoch too, skipping the last step because main validates at the end of every epoch
+        if eval_every > 0 and global_step % eval_every == 0 and step != len(loader):
+            validate(global_step)
+            model.train()
+    return global_step
 
 
 def main():
-    """ to run do: python train.py --train_data <path_to_train_tokenized> --val_data <path_to_val_tokenized> --class_weights <path_to_class_weights> --output_dir <dir_to_save_model> --freeze_bert (if you want the baseline that only trains the classification head)"""
+    """ A script so that we can run various experiments easily: python train.py --train_data path_to_train_tokenized --val_data path_to_val_tokenized --class_weights path_to_class_weights --output_dir dir_to_save_model --freeze_bert (if we want the baseline that only trains the classification head)"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--train_data", type=str, default="train_tokenized.pt") # tokenized train file from data_cleaning
     parser.add_argument("--val_data", type=str, default="val_tokenized.pt") # tokenized validation file from data_cleaning
@@ -91,9 +99,12 @@ def main():
     parser.add_argument("--lr", type=float, default=2e-5)
     parser.add_argument("--weight_decay", type=float, default=0.01)
     parser.add_argument("--warmup", type=float, default=0.1) # proportion of training steps used for learning rate warmup
-    parser.add_argument("--log_every", type=int, default=100) # print the training loss every this many steps
+    parser.add_argument("--log_every", type=int, default=100) # print and log the training loss every this many steps
+    parser.add_argument("--eval_every", type=int, default=0) # also validate every this many steps, this is so that we can have enough validation curve points given we are training on a small number of epochs.
     parser.add_argument("--seed", type=int, default=67)
     parser.add_argument("--freeze_bert", action="store_true") # baseline: only train the classification head
+    parser.add_argument("--train_fraction", type=float, default=1.0) # train on a random fraction of the train set, for hyperparameter search
+    parser.add_argument("--no_class_weights", action="store_true") # plain cross entropy, to compare against class weights
     args = parser.parse_args()
 
     random.seed(args.seed)
@@ -103,14 +114,22 @@ def main():
 
     train_set = load_split(args.train_data)
     val_set = load_split(args.val_data)
+    if args.train_fraction < 1.0:
+        generator = torch.Generator().manual_seed(args.seed)  # same subset for every run with the same seed
+        indices = torch.randperm(len(train_set), generator=generator)[:int(len(train_set) * args.train_fraction)]
+        train_set = Subset(train_set, indices.tolist())
     print("train:", len(train_set), "val:", len(val_set))
     train_loader = DataLoader(train_set, batch_size=args.batch_size, shuffle=True)
     val_loader = DataLoader(val_set, batch_size=args.batch_size)
 
-    with open(args.class_weights, "r") as f:
-        weights = json.load(f)   # negative, neutral, positive
-    print("class weights (negative, neutral, positive):", weights)
-    loss_fn = nn.CrossEntropyLoss(weight=torch.tensor(weights, dtype=torch.float).to(device))
+    if args.no_class_weights:
+        print("no class weights")
+        loss_fn = nn.CrossEntropyLoss()
+    else:
+        with open(args.class_weights, "r") as f:
+            weights = json.load(f)   # negative, neutral, positive
+        print("class weights (negative, neutral, positive):", weights)
+        loss_fn = nn.CrossEntropyLoss(weight=torch.tensor(weights, dtype=torch.float).to(device))
 
     model = StepClassifier(freeze_bert=args.freeze_bert).to(device)
     params = [p for p in model.parameters() if p.requires_grad]  # only the classification head if bert is frozen
@@ -120,22 +139,33 @@ def main():
     scheduler = get_linear_schedule_with_warmup(optimizer, int(total_steps * args.warmup), total_steps)
 
     os.makedirs(args.output_dir, exist_ok=True)
+    history = {"steps_per_epoch": len(train_loader), "train": [], "val": []}
     best_f1 = -1.0
-    for epoch in range(1, args.epochs + 1):
-        print(f"epoch {epoch}/{args.epochs}")
-        train_epoch(model, train_loader, loss_fn, optimizer, scheduler, device, args.log_every)
 
+    def validate(global_step):
+        nonlocal best_f1
+        epoch = global_step / len(train_loader)
         val_loss, val_acc, val_f1, confusion = evaluate(model, val_loader, loss_fn, device)
-        print(f"val loss {val_loss:.4f} accuracy {val_acc:.4f} macro f1 {val_f1:.4f}")
+        print(f"val at epoch {epoch:.2f} loss {val_loss:.4f} accuracy {val_acc:.4f} macro f1 {val_f1:.4f}")
         print("val confusion matrix (rows true, columns predicted, negative/neutral/positive):\n", confusion)
 
-        # accuracy is misleading because most labels are positive, so keep the model with the best macro f1
+        history["val"].append({"step": global_step, "epoch": epoch, "loss": val_loss, "accuracy": val_acc, "macro_f1": val_f1, "confusion": confusion.tolist()})
+        with open(os.path.join(args.output_dir, "history.json"), "w") as f:
+            json.dump(history, f)  # rewritten after every validation so a crashed run still keeps its history; this is so that we can generate plots later
+
+        # accuracy is misleading because most labels are positive, so we keep the model with the best macro f1
         if val_f1 > best_f1:
             best_f1 = val_f1
             torch.save(model.state_dict(), os.path.join(args.output_dir, "best_model.pt"))
             with open(os.path.join(args.output_dir, "config.json"), "w") as f:
-                json.dump({**vars(args), "best_epoch": epoch, "val_loss": val_loss, "val_accuracy": val_acc, "val_macro_f1": val_f1}, f, indent=2)
+                json.dump({**vars(args), "best_step": global_step, "best_epoch": epoch, "val_loss": val_loss, "val_accuracy": val_acc, "val_macro_f1": val_f1}, f, indent=2)
             print("saved best model")
+
+    global_step = 0
+    for epoch in range(1, args.epochs + 1):
+        print(f"epoch {epoch}/{args.epochs}")
+        global_step = train_epoch(model, train_loader, loss_fn, optimizer, scheduler, device, args.log_every, args.eval_every, history, global_step, validate)
+        validate(global_step)
 
     print(f"best val macro f1: {best_f1:.4f}")
 
