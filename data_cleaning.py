@@ -118,13 +118,18 @@ def tokenize_example(examples, tokenizer):
     cls_id = tokenizer.cls_token_id
     sep_id = tokenizer.sep_token_id
 
-    all_ids = []
-    all_tt = []
-    labels = []
+    # filled in as we go instead of keeping python lists, and in small dtypes to save memory (train.py converts back to long per batch)
+    assert tokenizer.vocab_size <= torch.iinfo(torch.int16).max, "vocab does not fit in int16"
+    n = len(examples)
+    inp_ids = torch.zeros(n, MAX_LEN, dtype=torch.int16)
+    token_type_ids = torch.zeros(n, MAX_LEN, dtype=torch.int8)
+    attention_mask = torch.zeros(n, MAX_LEN, dtype=torch.int8)
+    labels = torch.zeros(n, dtype=torch.long)
+    lengths = 0
 
     number_truncate = 0
 
-    for example in examples:
+    for i, example in enumerate(examples):
         problem_ids = ids(example["problem"])
         current = ids(example["step"])
         prev = [ids(s) for s in example["context"]]
@@ -157,32 +162,21 @@ def tokenize_example(examples, tokenizer):
 
         sequence = [cls_id] + problem_ids + [sep_id] + cntx + [sep_id] + current + [sep_id]
 
-        tt = [0] * (len(problem_ids) + 2) + [1] * (len(cntx) + len(current) + 2)
-
-        all_ids.append(sequence)
-        all_tt.append(tt)
-        labels.append(example["rating"])
+        inp_ids[i, :len(sequence)] = torch.tensor(sequence, dtype=torch.int16)
+        token_type_ids[i, len(problem_ids) + 2:len(sequence)] = 1  # 0 for [CLS] problem [SEP], 1 for context [SEP] step [SEP]
+        attention_mask[i, :len(sequence)] = 1
+        labels[i] = example["rating"]
+        lengths = max(lengths, len(sequence))
 
     print(f"tokenized {len(examples)} examples, truncated {number_truncate} examples")
 
-    #padding
-    n = len(all_ids)
-    lengths = max(len(ids) for ids in all_ids)
-    inp_ids = torch.zeros(n, lengths, dtype=torch.long)
-    token_type_ids = torch.zeros(n, lengths, dtype=torch.long)
-    attention_mask = torch.zeros(n, lengths, dtype=torch.long)
-
-    for i, (id, tt) in enumerate(zip(all_ids, all_tt)):
-        inp_ids[i, :len(id)] = torch.tensor(id)
-        token_type_ids[i, :len(tt)] = torch.tensor(tt)
-        attention_mask[i, :len(id)] = 1
-
+    # padding is already done, cut down to the longest example (clone so torch.save does not save the whole MAX_LEN tensor)
     return {
-        
-        "input_ids": inp_ids,
-        "token_type_ids": token_type_ids,
-        "attention_mask": attention_mask,
-        "labels": torch.tensor(labels)
+
+        "input_ids": inp_ids[:, :lengths].clone(),
+        "token_type_ids": token_type_ids[:, :lengths].clone(),
+        "attention_mask": attention_mask[:, :lengths].clone(),
+        "labels": labels
     }
 
 def write_jsonl(examples, path):

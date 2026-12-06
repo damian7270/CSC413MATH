@@ -33,10 +33,11 @@ def to_device(batch, device):
     input_ids, token_type_ids, attention_mask, labels = batch
     # data_cleaning pads every example to the longest one in the split, so we cut down to the longest one in this batch
     length = int(attention_mask.sum(dim=1).max())
+    # data_cleaning saves small dtypes to save memory, bert's embeddings need long
     return (
-        input_ids[:, :length].to(device),
-        token_type_ids[:, :length].to(device),
-        attention_mask[:, :length].to(device),
+        input_ids[:, :length].long().to(device),
+        token_type_ids[:, :length].long().to(device),
+        attention_mask[:, :length].long().to(device),
         labels.to(device)
     )
 
