@@ -2,7 +2,6 @@ import json
 import os
 import random
 import argparse
-import statistics
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
@@ -182,17 +181,6 @@ def write_misclassified(name, examples, labels, preds, probs, per_pair, path, se
         f.write("\n".join(lines))
 
 
-def summarize_runs(results, split):
-    # mean and standard deviation over runs, for runs of the same configuration with different seeds
-    summary = {}
-    keys = {"accuracy": lambda r: r["accuracy"], "macro_f1": lambda r: r["macro_f1"]}
-    keys.update({f"f1_{label}": (lambda r, label=label: r["per_class"][label]["f1"]) for label in CLASS_NAMES})
-    for key, get in keys.items():
-        values = [get(results[name][split]) for name in results if split in results[name]]
-        summary[key] = {"mean": statistics.mean(values), "std": statistics.stdev(values) if len(values) > 1 else 0.0, "n": len(values)}
-    return summary
-
-
 def plot_confusion(confusion, title, path):
     counts = torch.tensor(confusion, dtype=torch.float)
     normalized = counts / counts.sum(dim=1, keepdim=True).clamp(min=1)
@@ -215,7 +203,7 @@ def plot_confusion(confusion, title, path):
 
 def main():
     """ run this as follows: python evaluate.py --runs run_dir run_dir ... --output_dir dir_for_results --test (only once the final model is picked)
-    optional: --train_metrics (best checkpoint on the train set), --misclassified N (examples of mistakes on validation), --seeds (mean and std over the runs)"""
+    optional: --train_metrics (best checkpoint on the train set), --misclassified N (examples of mistakes on validation)"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", type=str, nargs="+", required=True) # output_dirs from train.py to compare
     parser.add_argument("--output_dir", type=str, default="results") # where the plots and results are saved
@@ -279,17 +267,11 @@ def main():
         for run in args.runs:
             name = os.path.basename(os.path.normpath(run))
             model = load_model(run, device)
-            test_loss, test_acc, test_f1, confusion = evaluate(model, test_loader, loss_fn, device)
+            test_loss, test_acc, test_f1, confusion = evaluate(model, test_loader, loss_fn, device, amp_dtype)
             confusion = confusion.tolist()
             print_metrics(f"{name} test", test_acc, test_f1, confusion)
             plot_confusion(confusion, f"{name} test", os.path.join(args.output_dir, f"{name}_test_confusion.png"))
             results[name]["test"] = {"loss": test_loss, "accuracy": test_acc, "macro_f1": test_f1, "confusion": confusion, "per_class": per_class_metrics(confusion)}
-
-    if args.seeds:
-        summary = {split: summarize_runs(results, split) for split in ["val", "train", "test"] if any(split in r for r in results.values())}
-        for split, metrics in summary.items():
-            print(f"mean over {len(results)} seeds, {split}: " + ", ".join(f"{k} {v['mean']:.4f} +- {v['std']:.4f}" for k, v in metrics.items()))
-        results = {"runs": results, "mean_std": summary}
 
     with open(os.path.join(args.output_dir, "results.json"), "w") as f:
         json.dump(results, f, indent=2)
