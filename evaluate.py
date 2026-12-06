@@ -19,7 +19,6 @@ def load_json(path):
 
 
 def per_class_metrics(confusion):
-    # confusion is a list of lists, rows are true labels and columns are predictions
     metrics = {}
     for c, name in enumerate(CLASS_NAMES):
         tp = confusion[c][c]
@@ -60,7 +59,7 @@ def plot_curves(histories, path):
 
 def plot_confusion(confusion, title, path):
     counts = torch.tensor(confusion, dtype=torch.float)
-    normalized = counts / counts.sum(dim=1, keepdim=True).clamp(min=1)  # each row sums to 1, so the diagonal is recall
+    normalized = counts / counts.sum(dim=1, keepdim=True).clamp(min=1)
     fig, ax = plt.subplots(figsize=(5, 4.5))
     im = ax.imshow(normalized, cmap="Blues", vmin=0, vmax=1)
     for r in range(len(CLASS_NAMES)):
@@ -79,7 +78,7 @@ def plot_confusion(confusion, title, path):
 
 
 def main():
-    """ to run do: python evaluate.py --runs <run_dir> <run_dir> ... --output_dir <dir_for_results> --test (only once the final model is picked)"""
+    """ run this as follows: python evaluate.py --runs run_dir run_dir ... --output_dir dir_for_results --test (only once the final model is picked)"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", type=str, nargs="+", required=True) # output_dirs from train.py to compare
     parser.add_argument("--output_dir", type=str, default="results") # where the plots and results are saved
