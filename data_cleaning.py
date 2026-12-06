@@ -63,7 +63,7 @@ def remove_duplicates(examples):
     for (problem, context, step), ratings in grouped.items():
         counts = Counter(ratings).most_common()
         if len(counts) != 1 and counts[0][1] == counts[1][1]:
-            number_diff_rating += 1
+            number_diff_rating += len(ratings)
             continue
         output.append({
             "problem": problem,
@@ -71,7 +71,7 @@ def remove_duplicates(examples):
             "step": step,
             "rating": counts[0][0] + 1  # add 1 because ratings need to start from 0 instead of -1 for classification bert
         })
-    print(f"got rid of {number_diff_rating} duplicates with different ratings and {len(examples) - len(output)} duplicates with same rating")
+    print(f"got rid of {number_diff_rating} duplicates with different ratings and {len(examples) - len(output) - number_diff_rating} duplicates with same rating")
     return output
 
 
@@ -131,8 +131,9 @@ def tokenize_example(examples, tokenizer):
 
         max_len = MAX_LEN - 4
 
+        was_truncated = False
         if len(problem_ids) + len(current) > max_len:
-            number_truncate += 1
+            was_truncated = True
             keep_current = min(len(current), max_len // 2)
             problem_ids = problem_ids[:max_len - keep_current]
             current = current[:keep_current]
@@ -148,7 +149,7 @@ def tokenize_example(examples, tokenizer):
                 truncated = True
                 break
         kept.reverse()
-        if truncated:
+        if truncated or was_truncated:
             number_truncate += 1
 
 
@@ -234,9 +235,10 @@ def main():
 
     counts = count_ratings(train_set)
     weights = calc_class_weights(counts)
+    weights = [weights.get(0, 0.0), weights.get(1, 0.0), weights.get(2, 0.0)]  # 0.0 if a class is missing from train
     with open(args.output_weights, "w") as f:
-        json.dump([weights[0], weights[1], weights[2]], f)   # negative, neutral, positive
-    print("class weights (negative, neutral, positive):", [weights[0], weights[1], weights[2]])
+        json.dump(weights, f)   # negative, neutral, positive
+    print("class weights (negative, neutral, positive):", weights)
 
 
     write_jsonl(train_set, args.output_train)
