@@ -22,6 +22,13 @@ def load_split(path):
     return TensorDataset(data["input_ids"], data["token_type_ids"], data["attention_mask"], data["labels"])
 
 
+def get_amp_dtype(device, no_amp):
+    # mixed precision only on cuda: bfloat16 if the gpu supports it (A100, L4), otherwise float16 (T4)
+    if no_amp or device.type != "cuda":
+        return None
+    return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+
+
 def to_device(batch, device):
     input_ids, token_type_ids, attention_mask, labels = batch
     # data_cleaning pads every example to the longest one in the split, so we cut down to the longest one in this batch
@@ -44,33 +51,37 @@ def macro_f1(confusion):
     return sum(f1s) / len(f1s)
 
 
-def evaluate(model, loader, loss_fn, device):
+def evaluate(model, loader, loss_fn, device, amp_dtype=None):
     model.eval()
     total_loss = 0.0
     confusion = torch.zeros(NUM_CLASSES, NUM_CLASSES, dtype=torch.long)  # rows are true labels, columns are predictions
     with torch.no_grad():
         for batch in loader:
             input_ids, token_type_ids, attention_mask, labels = to_device(batch, device)
-            logits = model(input_ids, token_type_ids, attention_mask)
-            total_loss += loss_fn(logits, labels).item()
+            with torch.autocast(device_type="cuda", dtype=amp_dtype, enabled=amp_dtype is not None):
+                logits = model(input_ids, token_type_ids, attention_mask)
+            total_loss += loss_fn(logits.float(), labels).item()
             preds = logits.argmax(dim=-1)
             confusion += torch.bincount(labels.cpu() * NUM_CLASSES + preds.cpu(), minlength=NUM_CLASSES ** 2).view(NUM_CLASSES, NUM_CLASSES)
     accuracy = confusion.diag().sum().item() / confusion.sum().item()
     return total_loss / len(loader), accuracy, macro_f1(confusion), confusion
 
 
-def train_epoch(model, loader, loss_fn, optimizer, scheduler, device, log_every, eval_every, history, global_step, validate):
+def train_epoch(model, loader, loss_fn, optimizer, scheduler, scaler, amp_dtype, device, log_every, eval_every, history, global_step, validate):
     model.train()
     running_loss = 0.0
     for step, batch in enumerate(loader, 1):
         input_ids, token_type_ids, attention_mask, labels = to_device(batch, device)
-        logits = model(input_ids, token_type_ids, attention_mask)
-        loss = loss_fn(logits, labels)
+        with torch.autocast(device_type="cuda", dtype=amp_dtype, enabled=amp_dtype is not None):
+            logits = model(input_ids, token_type_ids, attention_mask)
+        loss = loss_fn(logits.float(), labels)  # loss in float32 for stability
 
         optimizer.zero_grad()
-        loss.backward()
+        scaler.scale(loss).backward()  # the scaler only does something for float16, it is a no op otherwise
+        scaler.unscale_(optimizer)  # unscale before clipping so the clip threshold is on the real gradients
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        optimizer.step()
+        scaler.step(optimizer)
+        scaler.update()
         scheduler.step()
 
         global_step += 1
@@ -105,12 +116,15 @@ def main():
     parser.add_argument("--freeze_bert", action="store_true") # baseline: only train the classification head
     parser.add_argument("--train_fraction", type=float, default=1.0) # train on a random fraction of the train set, for hyperparameter search
     parser.add_argument("--no_class_weights", action="store_true") # plain cross entropy, to compare against class weights
+    parser.add_argument("--no_amp", action="store_true") # turn off mixed precision, which is on by default on cuda
     args = parser.parse_args()
 
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     device = get_device()
-    print("device:", device)
+    amp_dtype = get_amp_dtype(device, args.no_amp)
+    scaler = torch.amp.GradScaler("cuda", enabled=amp_dtype == torch.float16)  # float16 needs loss scaling so small gradients do not underflow, bfloat16 does not
+    print("device:", device, "mixed precision:", amp_dtype)
 
     train_set = load_split(args.train_data)
     val_set = load_split(args.val_data)
@@ -145,7 +159,7 @@ def main():
     def validate(global_step):
         nonlocal best_f1
         epoch = global_step / len(train_loader)
-        val_loss, val_acc, val_f1, confusion = evaluate(model, val_loader, loss_fn, device)
+        val_loss, val_acc, val_f1, confusion = evaluate(model, val_loader, loss_fn, device, amp_dtype)
         print(f"val at epoch {epoch:.2f} loss {val_loss:.4f} accuracy {val_acc:.4f} macro f1 {val_f1:.4f}")
         print("val confusion matrix (rows true, columns predicted, negative/neutral/positive):\n", confusion)
 
@@ -158,13 +172,13 @@ def main():
             best_f1 = val_f1
             torch.save(model.state_dict(), os.path.join(args.output_dir, "best_model.pt"))
             with open(os.path.join(args.output_dir, "config.json"), "w") as f:
-                json.dump({**vars(args), "best_step": global_step, "best_epoch": epoch, "val_loss": val_loss, "val_accuracy": val_acc, "val_macro_f1": val_f1}, f, indent=2)
+                json.dump({**vars(args), "amp_dtype": str(amp_dtype), "best_step": global_step, "best_epoch": epoch, "val_loss": val_loss, "val_accuracy": val_acc, "val_macro_f1": val_f1}, f, indent=2)
             print("saved best model")
 
     global_step = 0
     for epoch in range(1, args.epochs + 1):
         print(f"epoch {epoch}/{args.epochs}")
-        global_step = train_epoch(model, train_loader, loss_fn, optimizer, scheduler, device, args.log_every, args.eval_every, history, global_step, validate)
+        global_step = train_epoch(model, train_loader, loss_fn, optimizer, scheduler, scaler, amp_dtype, device, args.log_every, args.eval_every, history, global_step, validate)
         validate(global_step)
 
     print(f"best val macro f1: {best_f1:.4f}")
