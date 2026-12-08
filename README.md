@@ -89,7 +89,7 @@ The final model (blue) reaches its lowest validation loss near epoch 1, after wh
 AdamW, weight decay 0.01, linear warmup over 10% of steps then linear decay, gradient clipping 1.0, 3 epochs, seed 67, bfloat16 mixed precision. The loss is cross-entropy with the class weights from `data_cleaning.py`. Validation runs 5 times per epoch, and the checkpoint with the best validation macro F1 is kept.
 
 ### Hyperparameter Tuning
-Everything is chosen by validation macro F1, and the test set is used once at the end. `run_experiments.sh` runs the stages below and logs each choice to `results/choices.txt`.
+Everything is chosen by validation macro F1, and the test set is used once at the end. `train.py` was used to run the stages below.
 1. **Learning rate and batch size.** All 6 combinations, 1 epoch on 20% of the training set:
 
 | Learning rate | Batch 16 | Batch 32 |
