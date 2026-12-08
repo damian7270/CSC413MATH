@@ -141,3 +141,9 @@ The final model beats the baseline in every class. It catches 52% of negative st
 **Training data limitations.** PRM800K contains only GPT-4 solutions to competition problems, so the model may not transfer to how students write solutions. Most labels are positive, and the neutral label is partly subjective.
 
 ## Authors 
+- **Parson Brar**
+- **Damian Majewski**
+   - Created data_cleaning.py for the data pipeline (cleaning, splitting, and tokenizing data).
+   - Data sections in documentation and report.
+- **Zakir Muhammad**
+- **Zain Mustafa**
