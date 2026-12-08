@@ -142,7 +142,7 @@ The final model beats the baseline in every class. It catches 52% of negative st
 
 ## Authors 
 - **Parson Brar**
-   - Wrote the results, discussion, and limitation sections 
+   - Wrote the results, discussion, and limitations sections 
 - **Damian Majewski**
    - Created data_cleaning.py for the data pipeline (cleaning, splitting, and tokenizing data).
    - Data sections in documentation and report.
