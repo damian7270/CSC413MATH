@@ -1,0 +1,5 @@
+baseline_search best: base_lr1e-2 (lr 0.01)
+stage1 best: s1_lr1e-5_bs16 (lr 1e-05, batch size 16)
+stage2 best: final_weighted
+stage1 best: s1_lr1e-5_bs16 (lr 1e-05, batch size 16)
+stage2 best: final_weighted
