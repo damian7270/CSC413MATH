@@ -22,7 +22,7 @@ The tokenizer turns the input into at most 512 token IDs. BERT embeds each token
 The final model trains all of these. The baseline freezes BERT and trains only the 2,307 head parameters.
 
 ### Examples
-Two negative steps from the test set, rated by the final model.
+Below are two ground-truth negative examples; the first the model gets correct, the second it mispredicts.
 
 **Successful.** *Problem:* What is the sum of the values of $a$ that satisfy the equation $(3)5^2-4(5-a)^2 \div 3=63$?  
 *Previous step:* I see that there is a common factor of 3 in the first and last terms, so I can simplify the equation by dividing both sides by 3.  
