@@ -1,7 +1,29 @@
 # CSC413MATH
 Step-Level Math Verification with BERT course project for CSC413
 
+We fine-tune a BERT encoder (`bert-base-cased`) to classify each step of a math solution as positive, neutral, or negative, given the problem and the earlier steps as context. The goal is to test whether a model far smaller than the LLM-based process reward models in prior work can judge whether a step is correct.
+
 ## Model
+
+### Architecture
+![Model architecture](model-architecture.jpg)
+
+The tokenizer turns the input into at most 512 token IDs. BERT embeds each token as the sum of a token, position, and segment embedding (768 dimensions). Each of the 12 Transformer layers then applies 12-head self-attention and a feed-forward network, each followed by add & norm. Self-attention lets every token of the current step attend to the problem and the earlier steps. Only the final `[CLS]` vector is passed to the classification head, which outputs probabilities for negative, neutral, and positive.
+
+### Parameters
+| Component | Parameters | Where they come from |
+|---|---:|---|
+| Embeddings | 22,665,216 | Token (28,996 × 768), position (512 × 768), segment (2 × 768), LayerNorm |
+| Encoder layers | 85,054,464 | 12 × 7,087,872: attention (Q, K, V, output, 4 × 768 × 768 + biases) and feed-forward (768 × 3072 and 3072 × 768 + biases), plus 2 LayerNorms |
+| Pooler | 590,592 | Part of pre-trained BERT but unused, since we take the `[CLS]` vector directly |
+| Classification head | 2,307 | 768 × 3 weights + 3 biases |
+| **Total** | **108,312,579** | |
+
+The final model trains all of these. The baseline freezes BERT and trains only the 2,307 head parameters.
+
+### Examples
+<!-- TODO: run on the server and paste the output here:
+python examples.py --run runs/final_weighted --test_data data/test_tokenized.pt --test_text data/test.jsonl -->
 
 ## Data
 
@@ -58,8 +80,53 @@ All data was split by problem so that all solutions to a specific problem are in
 
 ## Training
 
+### Training Curve
+![Training curve](results/final/curves.png)
+
+The final model (blue) reaches its lowest validation loss near epoch 1, after which validation loss rises while training loss keeps falling. Validation macro F1 still improves slightly, so the best checkpoint (macro F1 0.5016) is at epoch 2.8. The frozen baseline (orange) is noisier and stays well below.
+
+### Settings
+AdamW, weight decay 0.01, linear warmup over 10% of steps then linear decay, gradient clipping 1.0, 3 epochs, seed 67, bfloat16 mixed precision. The loss is cross-entropy with the class weights from `data_cleaning.py`. Validation runs 5 times per epoch, and the checkpoint with the best validation macro F1 is kept.
+
+### Hyperparameter Tuning
+Everything is chosen by validation macro F1, and the test set is used once at the end. `run_experiments.sh` runs the stages below and logs each choice to `results/choices.txt`.
+1. **Learning rate and batch size.** All 6 combinations, 1 epoch on 20% of the training set:
+
+| Learning rate | Batch 16 | Batch 32 |
+|---|---:|---:|
+| 1e-5 | **0.4757** | 0.4700 |
+| 2e-5 | 0.4719 | 0.4684 |
+| 5e-5 | 0.4578 | 0.4586 |
+
+2. **Class weights.** Full training set, 3 epochs, with and without weights. Weighted reached 0.5016 macro F1 and unweighted 0.4519, so the weighted run is the final model.
+3. **Baseline learning rate.** The frozen baseline was searched separately over 1e-4, 1e-3, and 1e-2 (0.3913, 0.4037, 0.4083). The full 1e-2 run was unstable (validation accuracy swung between 0.17 and 0.61), so an extra run at 1e-3 was trained and used as the baseline.
+
 ## Results
 
+### Quantitative Measure
+The main metric is macro F1, the unweighted mean of the F1 of the three classes. Since 69.7% of test steps are positive, always predicting positive gets 69.65% accuracy but only 0.2737 macro F1. We also report accuracy, per-class F1, and confusion matrices.
+
+### Quantitative and Qualitative Results
+| Model (test set) | Accuracy | Macro F1 | F1 negative | F1 neutral | F1 positive |
+|---|---:|---:|---:|---:|---:|
+| Always positive | 69.65% | 0.2737 | 0.0000 | 0.0000 | 0.8211 |
+| Baseline (frozen BERT) | 55.60% | 0.4174 | 0.4116 | 0.1664 | 0.6742 |
+| **Final (fine-tuned BERT)** | 63.81% | **0.4924** | **0.5009** | **0.2240** | 0.7522 |
+
+<p>
+<img src="results/final/final_weighted_test_confusion.png" width="45%" alt="Final model test confusion matrix">
+<img src="results/final/baseline_lr1e-3_test_confusion.png" width="45%" alt="Baseline test confusion matrix">
+</p>
+
+The final model beats the baseline in every class. It catches 52% of negative steps with 49% precision, and just over half of the neutral steps are predicted positive. In the misclassified examples (`results/stage2/final_weighted_misclassified.md`), many missed negative steps are fluent steps with a calculation error, such as "From the top left corner, I get $4 + 15 = k$". Many confused neutral steps are exploratory, such as "Alternatively, I can use a shortcut by noticing a pattern."
+
+### Justification
+
 ## Ethical Considerations
+**Use.** The model could be used to cheat: a student generates solutions with an LLM and keeps only the ones our model marks as correct. If it is used for grading or tutoring, its mistakes matter. On the test set it accepts 39% of incorrect steps as positive, and it flags 16% of correct steps as negative.
+
+**Model limitations.** The model does not do any math itself, so it can miss calculation errors. It also gives no explanation of why a step is wrong.
+
+**Training data limitations.** PRM800K contains only GPT-4 solutions to competition problems, so the model may not transfer to how students write solutions. Most labels are positive, and the neutral label is partly subjective.
 
 ## Authors 
