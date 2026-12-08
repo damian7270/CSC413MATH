@@ -22,8 +22,19 @@ The tokenizer turns the input into at most 512 token IDs. BERT embeds each token
 The final model trains all of these. The baseline freezes BERT and trains only the 2,307 head parameters.
 
 ### Examples
-<!-- TODO: run on the server and paste the output here:
-python examples.py --run runs/final_weighted --test_data data/test_tokenized.pt --test_text data/test.jsonl -->
+Two negative steps from the test set, rated by the final model.
+
+**Successful.** *Problem:* What is the sum of the values of $a$ that satisfy the equation $(3)5^2-4(5-a)^2 \div 3=63$?  
+*Previous step:* I see that there is a common factor of 3 in the first and last terms, so I can simplify the equation by dividing both sides by 3.  
+*Step being rated:* This gives me $5^2-4(5-a)^2 \div 3=21$.  
+True: negative. Predicted: negative (0.73 / 0.02 / 0.26). The step divides only some terms by 3, and the model catches it.
+
+**Unsuccessful.** *Problem:* Let $p(x)$ be a monic polynomial of degree 4. Three of the roots of $p(x)$ are 1, 2, and 3. Find $p(0) + p(4)$.  
+*Previous step (last of 12):* I get:  
+*Step being rated:* $p(0) = (-1)(-2)(-3)(-r) = -6r$  
+True: negative. Predicted: positive (0.30 / 0.04 / 0.66). The sign error, $(-1)(-2)(-3)(-r) = 6r$, is an arithmetic mistake that looks like a correct step, which the model can't check.
+
+Probabilities are given as negative / neutral / positive.
 
 ## Data
 
