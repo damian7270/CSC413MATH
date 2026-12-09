@@ -1,5 +1,5 @@
-# CSC413MATH
-Step-Level Math Verification with BERT course project for CSC413
+# Step-Level Math Verification with BERT
+CSC413H5
 
 We fine-tune a BERT encoder (`bert-base-cased`) to classify each step of a math solution as positive, neutral, or negative, given the problem and the earlier steps as context. The goal is to test whether a model far smaller than the LLM-based process reward models in prior work can judge whether a step is correct.
 
