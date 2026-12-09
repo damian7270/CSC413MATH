@@ -129,7 +129,7 @@ The main metric is macro F1, the unweighted mean of the F1 of the three classes.
 <img src="results/final/baseline_lr1e-3_test_confusion.png" width="45%" alt="Baseline test confusion matrix">
 </p>
 
-The final model beats the baseline in every class. It catches 52% of negative steps with 49% precision, and just over half of the neutral steps are predicted positive. In the misclassified examples (`results/stage2/final_weighted_misclassified.md`), many missed negative steps are fluent steps with a calculation error, such as "From the top left corner, I get $4 + 15 = k$". Many confused neutral steps are exploratory, such as "Alternatively, I can use a shortcut by noticing a pattern."
+The final model beats the baseline in every class. It catches 52% of negative steps with 49% precision, and just over half of the neutral steps are predicted positive. In the misclassified validation examples (`results/stage2/final_weighted_misclassified.md`), many missed negative steps are fluent steps with a calculation error, such as "From the top left corner, I get $4 + 15 = k$". Many steps wrongly predicted neutral are exploratory, such as the negative step "Alternatively, I can use a shortcut by noticing a pattern."
 
 ### Justification
 
